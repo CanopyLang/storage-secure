@@ -1,0 +1,19 @@
+{
+    "type": "package",
+    "name": "canopy/storage-secure",
+    "summary": "Namespaced key/value persistence for native apps — \"local\" maps to SharedPreferences, \"secure\" to EncryptedSharedPreferences (the billing-entitlement cache), all through the canopy/native module ABI",
+    "license": "BSD-3-Clause",
+    "version": "1.0.0",
+    "exposed-modules": [
+        "Storage.Secure"
+    ],
+    "canopy-version": "0.19.0 <= v < 0.20.0",
+    "dependencies": {
+        "canopy/core": "1.0.0 <= v < 2.0.0",
+        "canopy/json": "1.0.0 <= v < 2.0.0",
+        "canopy/native": "0.1.0 <= v < 1.0.0"
+    },
+    "test-dependencies": {
+        "canopy/test": "1.0.0 <= v < 3.0.0"
+    }
+}

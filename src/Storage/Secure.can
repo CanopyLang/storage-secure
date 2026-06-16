@@ -1,0 +1,147 @@
+module Storage.Secure exposing
+    ( Namespace(..)
+    , get, set, remove
+    )
+
+{-| Namespaced key/value persistence for native apps — the `canopy/storage-secure` capability.
+
+Built on `canopy/native`'s `Native.Module`, this is the small, durable control-plane store
+that sits beside the pixel-heavy `canopy/image` blob registry: it never touches binary, only
+short JSON-safe strings (an entitlement token, a feature flag, a last-synced timestamp). Two
+namespaces, chosen per call:
+
+  - `Local` → Android `SharedPreferences` / iOS `UserDefaults`. Fast, unencrypted, fine for
+    non-sensitive UI state.
+  - `Secure` → Android `EncryptedSharedPreferences` (androidx.security:security-crypto, keys
+    in the Android Keystore) / iOS Keychain. This is **the billing entitlement cache**: the
+    decoded receipt / entitlement record is written here so the paywall can resolve offline
+    without re-hitting the store, and a jailbroken-prefs reader cannot forge it.
+
+Every operation is a one-shot async `Cmd` — a `Task` over `Native.Module.call "StorageSecure"`,
+exactly like `Echo.send` and `Image.decode`. There is no `subscription`, so this is an
+ordinary module, not an `effect module`. The host module is
+`com.canopyhost.modules.StorageSecureModule` (Android) / the iOS `StorageSecure` NativeModule.
+
+    import Storage.Secure as Store
+    import Native.Module as NM
+
+    type Msg
+        = LoadedEntitlement (Result NM.Error (Maybe String))
+        | SavedEntitlement (Result NM.Error ())
+
+    -- read the cached entitlement (Nothing if never written / removed):
+    Store.get Store.Secure "entitlement" LoadedEntitlement
+
+    -- cache a fresh entitlement record after a verified purchase:
+    Store.set Store.Secure "entitlement" entitlementJson SavedEntitlement
+
+    -- forget it on sign-out:
+    Store.remove Store.Secure "entitlement" (always Ignored)
+
+# Namespace
+@docs Namespace
+
+# Operations
+@docs get, set, remove
+
+-}
+
+import Json.Decode as Decode
+import Json.Encode as Encode
+import Native.Module as NM
+import Task exposing (Task)
+
+
+
+-- NAMESPACE
+
+
+{-| Which backing store a call targets.
+
+  - `Local` — plain `SharedPreferences` (Android) / `UserDefaults` (iOS): unencrypted,
+    cleared with app data, fine for non-sensitive UI state.
+  - `Secure` — `EncryptedSharedPreferences` (Android, AES-256 with a Keystore master key) /
+    Keychain (iOS): the entitlement cache and anything else that must resist a prefs reader.
+
+The namespace string on the wire is `"local"` / `"secure"`; the host routes on it.
+-}
+type Namespace
+    = Local
+    | Secure
+
+
+
+-- OPERATIONS
+
+
+{-| Read `key` from a namespace. Resolves with `Just value` if present, or `Nothing` if the
+key has never been written (or was removed). A storage backend error fails the `Task` with an
+`NM.Error` instead.
+
+    Storage.Secure.get Storage.Secure.Secure "entitlement" LoadedEntitlement
+
+-}
+get : Namespace -> String -> (Result NM.Error (Maybe String) -> msg) -> Cmd msg
+get ns key toMsg =
+    NM.call "StorageSecure"
+        "get"
+        (Encode.object
+            [ ( "ns", Encode.string (namespaceToString ns) )
+            , ( "key", Encode.string key )
+            ]
+        )
+        (Decode.field "value" (Decode.nullable Decode.string))
+        |> Task.attempt toMsg
+
+
+{-| Write `value` at `key` in a namespace (overwriting any prior value). Resolves with `()`
+on success. For `Secure`, the value is encrypted at rest by the platform.
+
+    Storage.Secure.set Storage.Secure.Secure "entitlement" entitlementJson SavedEntitlement
+
+-}
+set : Namespace -> String -> String -> (Result NM.Error () -> msg) -> Cmd msg
+set ns key value toMsg =
+    NM.call "StorageSecure"
+        "set"
+        (Encode.object
+            [ ( "ns", Encode.string (namespaceToString ns) )
+            , ( "key", Encode.string key )
+            , ( "value", Encode.string value )
+            ]
+        )
+        (Decode.succeed ())
+        |> Task.attempt toMsg
+
+
+{-| Delete `key` from a namespace. Idempotent host-side — removing an absent key still
+resolves with `()`. The outcome is usually discarded with a no-op `msg`.
+
+    Storage.Secure.remove Storage.Secure.Secure "entitlement" (always Ignored)
+
+-}
+remove : Namespace -> String -> (Result NM.Error () -> msg) -> Cmd msg
+remove ns key toMsg =
+    NM.call "StorageSecure"
+        "remove"
+        (Encode.object
+            [ ( "ns", Encode.string (namespaceToString ns) )
+            , ( "key", Encode.string key )
+            ]
+        )
+        (Decode.succeed ())
+        |> Task.attempt toMsg
+
+
+
+-- HELPERS
+
+
+namespaceToString : Namespace -> String
+namespaceToString ns =
+    case ns of
+        Local ->
+            "local"
+
+        Secure ->
+            "secure"

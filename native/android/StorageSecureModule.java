@@ -4,14 +4,13 @@
 // Reached via the shared JNI-module mechanism: C++ canopy::JniModule("StorageSecure").invoke(ctx)
 // parks ctx.complete keyed by callId and calls this class's static invoke(method, argsJson,
 // callId). We do the real work — get/set/remove against SharedPreferences (ns "local") or
-// EncryptedSharedPreferences (ns "secure") — on a worker thread, and call
-// CanopyHostJni.resolveModule(callId, errJson, resultJson) when done. This mirrors
-// ImageModule.java exactly; only the work differs (durable key/value strings, no Bitmap, no
-// blob bridge — this capability never touches binary).
+// EncryptedSharedPreferences (ns "secure") — on a worker thread, and complete the call through
+// the host runtime's com.canopyhost.ModuleReply when done (durable key/value strings, no
+// Bitmap, no blob bridge — this capability never touches binary).
 //
 // Threading: invoke() returns immediately; the work runs on a single-thread executor so the
 // JS/main thread is never blocked by disk I/O or the (one-time, expensive) Keystore master-key
-// generation EncryptedSharedPreferences does on first open. resolveModule hops the completion
+// generation EncryptedSharedPreferences does on first open. ModuleReply hops the completion
 // back onto the JS thread (the C1 worker->JS-thread hop), so it is safe to call from here.
 //
 // Namespaces:
@@ -33,13 +32,12 @@ import android.content.SharedPreferences;
 import androidx.security.crypto.EncryptedSharedPreferences;
 import androidx.security.crypto.MasterKey;
 
-import com.canopyhost.CanopyHostJni;
+import com.canopyhost.ModuleReply;
 import com.canopyhost.MainActivity;
 
 import org.json.JSONObject;
 
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 public final class StorageSecureModule {
 
@@ -48,7 +46,7 @@ public final class StorageSecureModule {
 
   // One worker so reads/writes serialize against the same prefs files and the first-open
   // Keystore key generation never lands on the JS/main thread.
-  private static final ExecutorService EXEC = Executors.newSingleThreadExecutor();
+  private static final ExecutorService EXEC = ModuleReply.serialWorker("storage-secure");
 
   // The EncryptedSharedPreferences instance is cached after first construction: opening it
   // generates/loads the Keystore-backed master key (tens of ms the first time), so we do it
@@ -64,10 +62,10 @@ public final class StorageSecureModule {
           case "get":    doGet(args, callId); break;
           case "set":    doSet(args, callId); break;
           case "remove": doRemove(args, callId); break;
-          default:       reject(callId, "module_not_found", "StorageSecure." + method);
+          default:       ModuleReply.err(callId, "module_not_found", "StorageSecure." + method);
         }
       } catch (Throwable t) {
-        reject(callId, "rejected", String.valueOf(t.getMessage()));
+        ModuleReply.err(callId, t);
       }
     });
   }
@@ -87,7 +85,7 @@ public final class StorageSecureModule {
     } else {
       out.put("value", value);
     }
-    resolve(callId, out.toString());
+    ModuleReply.ok(callId, out.toString());
   }
 
   // ---- set ------------------------------------------------------------------
@@ -99,8 +97,8 @@ public final class StorageSecureModule {
     // commit() (synchronous) so a resolve() the caller sees implies the write is durable —
     // important for the entitlement cache, which the paywall reads back immediately after.
     boolean ok = prefsFor(ns).edit().putString(key, value).commit();
-    if (!ok) { reject(callId, "rejected", "prefs commit failed for ns=" + ns); return; }
-    resolve(callId, "null");
+    if (!ok) { ModuleReply.err(callId, "rejected", "prefs commit failed for ns=" + ns); return; }
+    ModuleReply.ok(callId);
   }
 
   // ---- remove (idempotent) --------------------------------------------------
@@ -109,7 +107,7 @@ public final class StorageSecureModule {
     String ns = args.getString("ns");
     String key = args.getString("key");
     prefsFor(ns).edit().remove(key).commit();  // removing an absent key still succeeds
-    resolve(callId, "null");
+    ModuleReply.ok(callId);
   }
 
   // ---- backing-store resolution ---------------------------------------------
@@ -143,23 +141,6 @@ public final class StorageSecureModule {
     // EncryptedSharedPreferences keys live in the Android Keystore (device-bound), so the
     // application context is the right, process-lifetime owner.
     return c.getApplicationContext();
-  }
-
-  // ---- resolve / reject (identical to ImageModule) --------------------------
-
-  private static void resolve(String callId, String resultJson) {
-    CanopyHostJni.resolveModule(callId, "", resultJson);  // "" err => success
-  }
-
-  private static void reject(String callId, String code, String message) {
-    try {
-      JSONObject err = new JSONObject();
-      err.put("code", code);
-      err.put("message", message == null ? "" : message);
-      CanopyHostJni.resolveModule(callId, err.toString(), "");
-    } catch (Exception e) {
-      CanopyHostJni.resolveModule(callId, "{\"code\":\"rejected\"}", "");
-    }
   }
 
   private StorageSecureModule() {}
